@@ -1,0 +1,163 @@
+Unstuffy on the command line: a session on sample data (a test home folder, not a real Mac).
+Merge stays locked here because this machine isn't a Mac with an APFS disk.
+
+$ unstuffy scan --workspace ai
+Unstuffy 1.7.1 · AI workspace · quick · read-only scan · nothing changed
+
+  Found 25.0 MB, each file counted once. Not changed in 6+ months: 0 B.
+  Identical copies: 3.0 MB could be freed · 1 set of model files kept in more than one app; other files not compared in this scan (unstuffy scan --dups compares them).
+  AI            25.0 MB   3.0 MB identical across apps
+
+Ollama models: 8.0 MB
+     1     4.0 MB  qwen3:8b
+     2     3.0 MB  llama3.2:3b
+     3     1.0 MB  Unused Ollama files (1)
+Hugging Face / MLX models: 9.0 MB
+     4     3.0 MB  mlx-community/Llama-3.2-1B-4bit
+     5     2.0 MB  example-org/Big-Chat-30B
+     6     2.0 MB  mlx-community/Qwen3-8B-4bit
+     7     2.0 MB  openai/whisper-large-v3
+LM Studio models: 6.0 MB
+     8     3.0 MB  lmstudio-community/Qwen3-8B-GGUF
+     9     3.0 MB  lmstudio-community/Llama-3.2-3B-Instruct-GGUF
+Other AI models & caches: 2.0 MB
+    10     2.0 MB  Whisper model base.pt
+Same model file in several places: 3.0 MB
+    11     3.0 MB  llama3.2:3b · Ollama  [set m1, remove via its app]
+    12     3.0 MB  lmstudio-community/Llama-3.2-3B-Instruct-GGUF · LM Studio  [set m1]
+
+Identical model files (merge or remove one):
+  m1  3.0 MB each · Ollama, LM Studio
+
+Variants, not duplicates (different format or quantisation; never merged):
+  Qwen 3 8B: LM Studio, MLX, Ollama · items 1, 6, 8
+
+A file can show in two lists above (for example a model in its app and in Same model file); the Found figure counts it once.
+
+Next: unstuffy analyse <number>  ·  unstuffy remove|archive <numbers>  ·  unstuffy merge m<n>|d<n>
+
+$ unstuffy analyse 1
+qwen3:8b · 4.0 MB
+
+  What      ollama model in Ollama models
+  Where     ~/.ollama/models/manifests/registry.ollama.ai/library/qwen3/8b
+  Used by   Ollama
+  Get back  Download again, 4.0 MB
+  Related   6: mlx-community/Qwen3-8B-4bit (same model in MLX as a different file)
+  Related   8: lmstudio-community/Qwen3-8B-GGUF (same model in LM Studio as a different file)
+  Note      shares 2.0 MB with other models; frees 4.0 MB
+  Note      Ollama app not found: files go to the Trash (quit Ollama first)
+  Note      also in LM Studio, MLX as a different file: a variant, not a duplicate
+
+  Possible actions: protect, remove
+
+$ unstuffy merge m1
+Plan p1 · Merge · nothing changed yet
+
+  Keep    ~/.ollama/models/blobs/sha256-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  (Ollama)
+  Clone   ~/.lmstudio/models/lmstudio-community/Llama-3.2-3B-Instruct-GGUF/Llama-3.2-3B-Instruct-Q4_K_M.gguf  (LM Studio)
+
+  Saves   up to 3.0 MB
+  Undo    yes: Undo makes each file a separate copy again (needs the space again)
+  Note    Savings are 'up to': if these files already share space, less is freed.
+  Note    Each file is checked again just before the change; anything that changed is skipped.
+  Note    Quit LM Studio and Ollama before you confirm.
+
+  Locked: Merge works only on a Mac with an APFS disk.
+
+$ unstuffy merge-check
+Checking Merge on this Mac with two test files in a temporary folder…
+  NO  make a clone: file clones need macOS with an APFS disk
+Not passed: file clones need macOS with an APFS disk. Merge stays locked.
+
+$ unstuffy scan --workspace developer
+Unstuffy 1.7.1 · Developer workspace · quick · read-only scan · nothing changed
+
+  Found 682.1 MB, each file counted once. Not changed in 6+ months: 654.1 MB.
+  Identical copies: not checked · other files not compared in this scan (unstuffy scan --dups compares them).
+  Developer    682.1 MB   12.0 MB of package caches
+
+Docker & containers: 0 B
+     1     2.0 MB  Colima virtual machines  [info]
+     2     1.0 MB  Docker Desktop disk image (Docker.raw)  [info]
+     3        0 B  Docker images: not listed  [info]
+Package caches: 12.0 MB
+     4     2.0 MB  pip cache
+     5     2.0 MB  uv cache
+     6     2.0 MB  npm cache
+     7     2.0 MB  Go module cache
+     8     2.0 MB  Maven repository
+     9     2.0 MB  conda packages (miniforge3)
+Language versions: 668.1 MB
+    10   654.1 MB  Rust stable-x86_64-unknown-linux-gnu
+    11     2.0 MB  uv Python cpython-3.13.1-macos-aarch64-none
+    12     2.0 MB  pyenv Python 3.10.14
+    13     2.0 MB  pyenv Python 3.12.4
+    14     2.0 MB  conda env whisper (miniforge3)
+    15     2.0 MB  Node v18.20.4 (nvm)
+    16     2.0 MB  Node v20.17.0 (nvm)
+    17     2.0 MB  Node v22.9.0 (nvm)
+Xcode & simulators: 2.0 MB
+    18     2.0 MB  DerivedData MyApp
+    19     2.0 MB  Simulator devices (1)  [info]
+
+A file can show in two lists above (for example a model in its app and in Same model file); the Found figure counts it once.
+
+Next: unstuffy analyse <number>  ·  unstuffy remove|archive <numbers>  ·  unstuffy merge m<n>|d<n>
+
+$ unstuffy scan --workspace creator
+Unstuffy 1.7.1 · Creator workspace · quick · read-only scan · nothing changed
+
+  Found 28.6 MB, each file counted once. Not changed in 6+ months: 0 B.
+  Identical copies: not checked · other files not compared in this scan (unstuffy scan --dups compares them).
+  Creator       28.6 MB
+
+Rendered output folders: 8.0 MB
+     1     8.0 MB  out in demo-app
+Videos: 11.0 MB
+     2     5.0 MB  full-demo.mp4
+     3     3.0 MB  part-01.mp4
+     4     3.0 MB  screen-recording.mov
+Audio: 13.0 MB
+     5     4.0 MB  recording.wav
+     6     3.0 MB  interview-part1 copy.mp3
+     7     3.0 MB  same-size-different.mp3
+     8     3.0 MB  interview-part1.mp3
+Images: 4.6 MB
+     9     2.6 MB  25 png images in thumbnails
+    10     2.0 MB  poster.jpg
+
+A file can show in two lists above (for example a model in its app and in Same model file); the Found figure counts it once.
+
+Next: unstuffy analyse <number>  ·  unstuffy remove|archive <numbers>  ·  unstuffy merge m<n>|d<n>
+
+$ unstuffy remove 5
+Plan p2 · Remove · nothing changed yet
+
+  Trash                 4.0 MB  recording.wav
+
+  Saves   up to 4.0 MB
+  Undo    yes, until you empty the Trash
+  Note    Space is freed when you empty the Trash.
+
+Run: unstuffy apply p2
+
+$ unstuffy apply p2
+Plan p2 · Remove · nothing changed yet
+
+  Trash                 4.0 MB  recording.wav
+
+  Saves   up to 4.0 MB
+  Undo    yes, until you empty the Trash
+  Note    Space is freed when you empty the Trash.
+
+Remove 1 item, up to 4.0 MB. Type yes to continue: yes
+  Done     recording.wav: moved to Trash
+
+Checked after the change. Logged as a1; undo with: unstuffy undo a1
+
+$ unstuffy history
+  a1    2026-12-23 05:01  Removed 1 item · 4.0 MB  (undo: until the Trash is emptied)
+
+$ unstuffy undo a1
+  Back  ~/Downloads/recording.wav

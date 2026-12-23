@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unstuffy"
+version = "1.7.1"
+description = "Unstuffy: let your Mac breathe. See and safely clean up what piles up from development, creative work and AI tools: environments, caches, videos and their copies, models and downloads"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+classifiers = [
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Environment :: Web Environment",
+  "Topic :: System :: Filesystems",
+]
+
+[project.scripts]
+unstuffy = "unstuffy:main"
+
+[tool.setuptools]
+py-modules = ["unstuffy"]

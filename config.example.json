@@ -1,0 +1,37 @@
+{
+  "default_folders": true,
+  "scan_folders": [
+    "~/Movies/Exports",
+    "/Volumes/MyExternalDrive/Projects"
+  ],
+  "exclude": [
+    "~/Documents/Keep",
+    "~/Desktop/Finished videos"
+  ],
+  "extra_caches": [
+    {
+      "name": "ComfyUI models",
+      "path": "~/ComfyUI/models",
+      "category": "Other AI models & caches",
+      "note": "re-download from the model sites"
+    }
+  ],
+  "min_size_mb": {
+    "video": 10,
+    "audio": 1,
+    "image": 5,
+    "image_batch": 10,
+    "archive": 50,
+    "model": 20,
+    "leftover": 5,
+    "render": 100,
+    "big_folder": 500,
+    "app_cache": 100,
+    "dup": 1
+  },
+  "keep_history": true,
+  "archive_folder": "/Volumes/MyExternalDrive/Archive",
+  "scanners": [
+    "~/.config/unstuffy/scanners"
+  ]
+}
