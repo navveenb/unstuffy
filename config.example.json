@@ -30,6 +30,8 @@
     "dup": 1
   },
   "keep_history": true,
+  "keep_file_checks": true,
+  "low_priority": true,
   "archive_folder": "/Volumes/MyExternalDrive/Archive",
   "scanners": [
     "~/.config/unstuffy/scanners"

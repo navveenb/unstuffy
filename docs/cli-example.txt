@@ -2,7 +2,8 @@ Unstuffy on the command line: a session on sample data (a test home folder, not 
 Merge stays locked here because this machine isn't a Mac with an APFS disk.
 
 $ unstuffy scan --workspace ai
-Unstuffy 1.7.1 · AI workspace · quick · read-only scan · nothing changed
+Unstuffy 1.8.0 · AI workspace · quick · read-only scan · nothing changed
+  Took 0.0 s, 0.0 s of CPU · read 7.4 MB of file contents.
 
   Found 25.0 MB, each file counted once. Not changed in 6+ months: 0 B.
   Identical copies: 3.0 MB could be freed · 1 set of model files kept in more than one app; other files not compared in this scan (unstuffy scan --dups compares them).
@@ -71,7 +72,8 @@ Checking Merge on this Mac with two test files in a temporary folder…
 Not passed: file clones need macOS with an APFS disk. Merge stays locked.
 
 $ unstuffy scan --workspace developer
-Unstuffy 1.7.1 · Developer workspace · quick · read-only scan · nothing changed
+Unstuffy 1.8.0 · Developer workspace · quick · read-only scan · nothing changed
+  Took 0.0 s, 0.0 s of CPU.
 
   Found 682.1 MB, each file counted once. Not changed in 6+ months: 654.1 MB.
   Identical copies: not checked · other files not compared in this scan (unstuffy scan --dups compares them).
@@ -106,7 +108,8 @@ A file can show in two lists above (for example a model in its app and in Same m
 Next: unstuffy analyse <number>  ·  unstuffy remove|archive <numbers>  ·  unstuffy merge m<n>|d<n>
 
 $ unstuffy scan --workspace creator
-Unstuffy 1.7.1 · Creator workspace · quick · read-only scan · nothing changed
+Unstuffy 1.8.0 · Creator workspace · quick · read-only scan · nothing changed
+  Took 0.0 s, 0.0 s of CPU · read 3.0 MB of file contents.
 
   Found 28.6 MB, each file counted once. Not changed in 6+ months: 0 B.
   Identical copies: not checked · other files not compared in this scan (unstuffy scan --dups compares them).
@@ -157,7 +160,7 @@ Remove 1 item, up to 4.0 MB. Type yes to continue: yes
 Checked after the change. Logged as a1; undo with: unstuffy undo a1
 
 $ unstuffy history
-  a1    2026-12-23 05:01  Removed 1 item · 4.0 MB  (undo: until the Trash is emptied)
+  a1    2026-12-23 06:11  Removed 1 item · 4.0 MB  (undo: until the Trash is emptied)
 
 $ unstuffy undo a1
   Back  ~/Downloads/recording.wav

@@ -37,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html import escape as html_escape
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "1.7.1"
+VERSION = "1.8.0"
 # The tool's name, in one place. The page, the log, the history file and the settings folder
 # all take it from here (the README and pyproject.toml name it too).
 APP_NAME = "Unstuffy"
@@ -199,6 +199,12 @@ def check_stop():
     ev = getattr(_tls, "stop", None)
     if ev is not None and ev.is_set():
         raise Stopped()
+
+
+def note_reuse(n):
+    st = getattr(_tls, "stats", None)
+    if st is not None:
+        st["bytes_reused"] = st.get("bytes_reused", 0) + n
 
 
 def note_read(n):
@@ -391,8 +397,10 @@ DEFAULT_MIN_MB = {"video": 10, "audio": 1, "image": 5, "image_batch": 10, "archi
 class Config:
     def __init__(self, home, extra_roots=(), mins=None, docker=True, ollama_cli=True,
                  default_folders=True, exclude=(), extra_caches=(), sysroot="/", history=True,
-                 archive_folder=None, scanner_folders=()):
+                 archive_folder=None, scanner_folders=(), keep_checks=True, low_priority=True):
         self.home = os.path.abspath(home)
+        self.keep_checks = keep_checks      # remember file checks between launches
+        self.low_priority = low_priority    # scans run in the background so the Mac stays usable
         self.archive_folder = archive_folder
         self.scanner_folders = [self.expand(p) for p in scanner_folders]
         self.history = history
@@ -492,12 +500,13 @@ class Scanner:
         ws = parse_ws_mode(mode)
         self.ws, self.ws_depth = ws if ws else (None, None)
         self.ws_steps = WS_STEPS[self.ws][self.ws_depth == "full"] if self.ws else None
-        self.hash_cache = {} if hash_cache is None else hash_cache
+        self.hash_cache = load_checks(cfg) if hash_cache is None else hash_cache
         self.stop_event = stop_event or threading.Event()
         self.stopped = False
         # live progress, read by the page while the scan runs
         self.stats = {"step": "", "folders": 0, "files": 0, "dup_files": 0, "dup_files_done": 0,
-                      "bytes_read": 0, "bytes_to_compare": 0, "sets": 0, "copy_sets": 0, "recent_sets": []}
+                      "bytes_read": 0, "bytes_reused": 0, "bytes_to_compare": 0, "sets": 0, "copy_sets": 0,
+                      "recent_sets": [], "priority": "normal", "cpu_s": 0.0, "took_s": 0.0}
         self.collect_dups = mode in ("full",) + DUP_MODES or bool(self.ws_steps and "duplicates" in self.ws_steps)
         self.dup_pool = []      # (path, stat) of every file big enough to check for duplicates
         self.dup_sets = 0
@@ -618,6 +627,9 @@ class Scanner:
         }
         _tls.stop = self.stop_event
         _tls.stats = self.stats
+        if self.cfg.low_priority:
+            self.stats["priority"] = lower_priority()
+        t0, c0 = time.time(), time.process_time()
         try:
             self._scan_steps(named)
         except Stopped:
@@ -632,7 +644,16 @@ class Scanner:
             self.items = [i for i in self.items if i.dup_group or i.category == COPIES]
         self.stats["step"] = "finishing"
         self.fill_hists()
-        return self.finish()
+        out = self.finish()
+        reused = getattr(self.hash_cache, "reused", set())
+        for it in self.items:
+            if it.main in reused and (it.dup_group or it.extra.get("mset") or
+                                      (it.extra.get("copyset") or {}).get("status") == "identical"):
+                it.extra["checked_earlier"] = True
+        save_checks(self.cfg, self.hash_cache)
+        self.stats["cpu_s"] = round(time.process_time() - c0, 2)
+        self.stats["took_s"] = round(time.time() - t0, 2)
+        return out
 
     def _scan_steps(self, named):
         if self.ws:
@@ -2494,19 +2515,154 @@ def full_hash(path):
 
 
 def cached_hash(cache, kind, path, st=None):
-    """kind 'sample' or 'full'. Reuses an earlier hash while path, size, time and inode match."""
+    """kind 'sample' or 'full'. Reuses an earlier hash while path, size, change times and inode
+    all match. ctime changes whenever a file's contents or details change, and no app can set
+    it back, so a file edited and given its old date again is read again."""
     try:
         st = st or os.stat(path)
     except OSError:
         return None
-    key = (kind, path, st.st_size, st.st_mtime_ns, st.st_ino)
+    key = (kind, path, st.st_size, st.st_mtime_ns, st.st_ino, getattr(st, "st_ctime_ns", 0))
     if cache is not None:
         v = cache.get(key)
         if v is not None:
+            stored = getattr(cache, "stored", None)
+            if stored is not None:
+                cache[key] = cache.pop(key)     # most recently used last: kept when the file is trimmed
+                if key in stored:
+                    cache.reused.add(path)
+                    note_reuse(st.st_size if kind == "full" else min(st.st_size, 3 * 64 * 1024))
             return v
     v = sample_hash(path, st.st_size) if kind == "sample" else full_hash(path)
     if cache is not None and v is not None:
         cache[key] = v
+    return v
+
+
+CHECKS_FILE = "file-checks.json"
+CHECKS_MAX = 50000
+
+
+class FileChecks(dict):
+    """File hashes, kept between launches in ~/.config/unstuffy/file-checks.json so a new scan
+    doesn't read big unchanged files again. A stored check is reused only while the file's
+    path, size, change times and inode all match. It only helps find duplicates: before any
+    remove, archive or merge of a duplicate, the files are read again."""
+
+    def __init__(self):
+        super().__init__()
+        self.stored = set()    # keys that came from disk (an earlier launch)
+        self.reused = set()    # paths whose stored check was used in this run
+
+
+def checks_path(cfg):
+    return state_path(cfg, CHECKS_FILE)
+
+
+def load_checks(cfg):
+    fc = FileChecks()
+    if not cfg.keep_checks:
+        return fc
+    raw = read_json(checks_path(cfg), {})
+    if raw.get("format") != 1:
+        return fc
+    for e in raw.get("checks", []):
+        try:
+            kind, path, size, mt, ino, ct, h = e
+        except (TypeError, ValueError):
+            continue
+        if kind in ("sample", "full") and isinstance(path, str) and isinstance(h, str):
+            key = (kind, path, int(size), int(mt), int(ino), int(ct))
+            fc[key] = h
+            fc.stored.add(key)
+    return fc
+
+
+def save_checks(cfg, fc):
+    """Keep the newest checks, readable only by you."""
+    if not cfg.keep_checks or not isinstance(fc, FileChecks):
+        return
+    rows = [[k[0], k[1], k[2], k[3], k[4], k[5], v] for k, v in list(fc.items())[-CHECKS_MAX:]]
+    p = checks_path(cfg)
+    try:
+        write_json(p, {"format": 1, "checks": rows})
+        os.chmod(p, 0o600)
+    except OSError as ex:
+        LOG.warning("couldn't save file checks: %s", ex)
+
+
+def forget_checks(cfg, fc=None):
+    try:
+        os.unlink(checks_path(cfg))
+    except FileNotFoundError:
+        pass
+    if fc is not None:
+        fc.clear()
+        fc.stored.clear()
+        fc.reused.clear()
+
+
+def checks_summary(cfg):
+    try:
+        size = os.path.getsize(checks_path(cfg))
+    except OSError:
+        return {"on": cfg.keep_checks, "files": 0, "size_h": ""}
+    n = len(read_json(checks_path(cfg), {}).get("checks", []))
+    return {"on": cfg.keep_checks, "files": n, "size_h": human(size)}
+
+
+def work_note(stats):
+    """How much file content a scan read, and how much it skipped because a file was unchanged
+    since an earlier scan. Empty when nothing was compared."""
+    r, u = stats.get("bytes_read", 0), stats.get("bytes_reused", 0)
+    if not r and not u:
+        return ""
+    return f" · read {human(r)} of file contents" + (f", skipped {human(u)} unchanged since an earlier scan" if u else "")
+
+
+def lower_priority():
+    """Run the calling thread in the background, so a long scan doesn't slow the Mac down.
+    On macOS this is the same background mode Time Machine and Spotlight use: lower CPU
+    priority and throttled disk reads while you're using the Mac."""
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+            import ctypes.util
+            libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+            if libc.setpriority(3, 0, 0x1000) == 0:   # PRIO_DARWIN_THREAD, this thread, PRIO_DARWIN_BG
+                return "background"
+        except Exception:
+            pass
+    try:
+        if sys.platform.startswith("linux"):
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)   # this thread only
+        else:
+            os.nice(10)
+        return "low"
+    except (AttributeError, OSError):
+        return "normal"
+
+
+_battery = {"t": 0.0, "v": None}
+
+
+def on_battery():
+    """True when a Mac runs on battery, False on power, None when it can't be told.
+    Asked at most once a minute."""
+    now = time.time()
+    if now - _battery["t"] < 60:
+        return _battery["v"]
+    v = None
+    if sys.platform == "darwin" and shutil.which("pmset"):
+        try:
+            out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=3).stdout
+            if "Battery Power" in out:
+                v = True
+            elif "AC Power" in out:
+                v = False
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _battery.update(t=now, v=v)
     return v
 
 
@@ -3313,7 +3469,7 @@ def item_record(it):
     """What a plan, the CLI's last scan and the history need to know about an item."""
     keep = {k: it.extra[k] for k in ("model", "image_id", "mset", "app", "vgroup", "variant",
                                      "protected", "repo_kind", "copyset", "in_group", "plugin",
-                                     "use", "get_back", "partial", "dup_role", "repo")
+                                     "use", "get_back", "partial", "dup_role", "repo", "checked_earlier")
             if k in it.extra}
     return {"id": it.id, "category": it.category, "name": it.name, "paths": it.paths,
             "main": it.main, "size": it.size, "kind": it.kind, "method": it.method,
@@ -3393,6 +3549,23 @@ def analyse_item(it, items, home):
             "modified": it.modified, "opened": it.opened, "notes": it.notes,
             "protected": bool(it.extra.get("protected")),
             "actions": allowed_actions(it, items)}
+
+
+def recheck_copy(it, all_items):
+    """An item shown as a copy because of a file check saved by an earlier launch is read again,
+    with another copy from its set, before it goes into a preview: a saved check alone never
+    decides a removal. Returns why it can't go ahead, or None."""
+    cs = it.extra.get("copyset") or {}
+    peers = [i for i in all_items if i is not it and i.main != it.main and
+             ((it.dup_group and i.dup_group == it.dup_group) or
+              (it.extra.get("mset") and i.extra.get("mset") == it.extra.get("mset")) or
+              (cs and (i.extra.get("copyset") or {}).get("id") == cs.get("id")))]
+    peers = [i for i in peers if os.path.exists(i.main)]
+    if not peers:
+        return "its other copies are gone since the scan: scan again"
+    if same_contents(peers[0].main, it.main, os.path.isdir(it.main), None, {}) is not True:
+        return "no longer identical to its other copies: scan again"
+    return None
 
 
 def make_plan(cfg, action, items, all_items=(), dest=None, permanent=False, keep_id=None,
@@ -3504,6 +3677,11 @@ def make_plan(cfg, action, items, all_items=(), dest=None, permanent=False, keep
             if it.extra.get("protected") or any(is_protected(p, protect) for p in it.paths):
                 block(it, "protected")
                 continue
+            if it.extra.get("checked_earlier"):
+                why = recheck_copy(it, all_items)
+                if why:
+                    block(it, why)
+                    continue
             if any(is_within(it.main, d) for d in done_dirs):
                 block(it, "inside another selected folder: goes with it")
                 continue
@@ -3853,7 +4031,7 @@ class App:
         self.partial = False
         self.dup_status = "not_checked"
         self.dup_scope = ""
-        self.hash_cache = {}      # file hashes kept between scans while the tool runs
+        self.hash_cache = load_checks(cfg)   # file hashes, kept between scans and launches
         self.profile = None
         self.versions = []
         self.variants = []
@@ -3951,7 +4129,7 @@ class App:
             label = label[:1].upper() + label[1:]
             self.message = (f"{label} stopped after {took:.0f} s: "
                             "showing what it found so far" if sc.stopped else
-                            f"{label} finished in {took:.0f} s")
+                            f"{label} finished in {took:.0f} s") + work_note(sc.stats)
             self.restored = None
         LOG.info("%s: %d items, %d errors", self.message, len(items), len(sc.errors))
         try:
@@ -3964,9 +4142,27 @@ class App:
             if sid == self.scan_id and not self.message.startswith("Stopping"):
                 self.message = msg
 
+    def forget_checks(self):
+        with self.lock:
+            if self.scanning:
+                raise ValueError("a scan is running: stop it first")
+            forget_checks(self.cfg, self.hash_cache)
+        return True
+
     def state(self):
         with self.lock:
+            if self.scanning:   # while a scan runs the page needs only its progress: keep each poll light
+                return {
+                    "scanning": True, "message": self.message, "errors": self.errors, "locked": self.locked,
+                    "home": self.cfg.home, "scan_mode": self.scan_mode, "scan_id": self.scan_id,
+                    "progress": (dict(self.current.stats, listed=len(self.current.items))
+                                 if self.current is not None else None),
+                    "launch": LAUNCH[0], "app_name": APP_NAME, "tagline": APP_TAGLINE, "version": VERSION,
+                    "items": [], "insights": [], "versions": [], "variants": [], "profile": None,
+                }
             return {
+                "on_battery": on_battery(),
+                "checks": {"on": self.cfg.keep_checks, "count": len(self.hash_cache)},
                 "scanning": self.scanning, "message": self.message, "errors": self.errors,
                 "locked": self.locked, "home": self.cfg.home,
                 "workspaces": [[k, n, d] for k, n, d in WORKSPACES],
@@ -4223,6 +4419,8 @@ def make_handler(app, token, port_ref):
                     return self._send(200, json.dumps({"ok": True, "scan_id": sid}))
                 if u.path == "/api/history/clear":
                     return self._send(200, json.dumps({"ok": clear_history(app.cfg)}))
+                if u.path == "/api/checks/forget":
+                    return self._send(200, json.dumps({"ok": app.forget_checks()}))
                 if u.path == "/api/stop":
                     return self._send(200, json.dumps({"ok": app.stop_scan()}))
                 if u.path == "/api/choose-folder":
@@ -4516,7 +4714,7 @@ footer{padding:12px 24px;background:var(--card);backdrop-filter:blur(10px)}
   <details class="more" id="moreMenu"><summary title="More">More</summary><div class="menu" role="menu">
     <button id="histBtn" role="menuitem">History and undo</button>
     <button id="mergeCheckBtn" role="menuitem">Check Merge on this Mac</button><button id="archFolderBtn" role="menuitem">Archive folder…</button>
-    <button id="csvBtn" role="menuitem">Export CSV</button><button id="shareBtn" role="menuitem">Save summary picture</button><button id="histClearBtn" role="menuitem">Clear scan history</button><button id="quitBtn" role="menuitem">Quit {{APP_NAME}}</button></div></details>
+    <button id="csvBtn" role="menuitem">Export CSV</button><button id="shareBtn" role="menuitem">Save summary picture</button><button id="histClearBtn" role="menuitem">Clear scan history</button><button id="checksBtn" role="menuitem">Forget file checks</button><button id="quitBtn" role="menuitem">Quit {{APP_NAME}}</button></div></details>
 </header>
 <div id="homeView" hidden></div>
 <div id="scanView" hidden></div>
@@ -4874,7 +5072,7 @@ function appName(){return S&&S.app_name||'{{APP_NAME}}'}
 let toastT=null;
 function notify(msg,kind){if(LOST||!msg)return;const t=$('toast');t.className=kind||'';t.innerHTML=`<span style="flex:1">${esc(msg)}</span><button aria-label="Close" onclick="this.parentNode.hidden=true">×</button>`;t.hidden=false;
  clearTimeout(toastT);if(kind!=='error')toastT=setTimeout(()=>{t.hidden=true},kind==='good'?5000:7000)}
-function ask(text,yes,danger){return new Promise(res=>{$('askText').textContent=text;$('askYes').textContent=yes||'OK';$('askYes').className=danger?'danger':'primary';
+function ask(text,yes,danger,no){return new Promise(res=>{$('askText').textContent=text;$('askYes').textContent=yes||'OK';$('askNo').textContent=no||'Cancel';$('askYes').className=danger?'danger':'primary';
  const m=$('askModal');m.style.display='flex';const done=v=>{m.style.display='none';$('askYes').onclick=$('askNo').onclick=null;res(v)};$('askYes').onclick=()=>done(true);$('askNo').onclick=()=>done(false);$('askYes').focus()})}
 function lost(quit){if(LOST)return;LOST=true;clearTimeout(pollT);$('toast').hidden=true;const n=appName(),cmd=(S&&S.launch)||'python3 unstuffy.py';
  $('lostView').innerHTML=`<div class="box"><span class="wsicon" style="--c:var(--warn);--ct:var(--warn-t);margin:0 auto">${ICON.warn}</span><h2 id="lostTitle">${quit?esc(n)+' has stopped':esc(n)+' isn\'t running'}</h2>
@@ -4884,7 +5082,9 @@ function lost(quit){if(LOST)return;LOST=true;clearTimeout(pollT);$('toast').hidd
  <div class="wait"><span class="spin"></span>Waiting for ${esc(n)}…</div></div>`;$('lostView').hidden=false;
  clearInterval(lostT);lostT=setInterval(async()=>{try{const r=await fetch('/api/ping?t='+encodeURIComponent(T));if(!r.ok)return;clearInterval(lostT);LOST=false;$('lostView').hidden=true;
   firstPoll=false;await poll();notify(`${n} is running again.`,'good')}catch(e){}},2500)}
-setInterval(()=>{if(LOST||!S)return;fetch('/api/ping?t='+encodeURIComponent(T)).catch(()=>lost())},10000);
+// Check the tool is still there only while the page is in view: no work while it's hidden.
+function ping(){if(LOST||!S||document.hidden)return;fetch('/api/ping?t='+encodeURIComponent(T)).catch(()=>lost())}
+setInterval(ping,30000);document.addEventListener('visibilitychange',ping);
 window.addEventListener('unhandledrejection',e=>{const r=e.reason;e.preventDefault();if(!(r&&r.lost))notify((r&&r.message)||String(r),'error')});
 // ---- Home, scanning and the way between them ------------------------------------------------
 const SV=(d,extra)=>`<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"${extra||''}>${d}</svg>`;
@@ -4974,12 +5174,16 @@ function modeName(m){if(!m)return'scan';if(m.startsWith('area:'))return'scan of 
 function setControls(m){if(!m)return;const w=scanWs(m);setWs(w==='all'||w==='dups'||w==='area'?'all':w)}
 function syncScanBar(){const fb=$('filterBtn'),n=activeFilters(),open=!$('filters').hidden;fb.textContent=n?`Filters (${n})`:'Filters';
  fb.setAttribute('aria-expanded',open);fb.style.display=view==='insights'?'none':'';fb.className=open||n?'on':''}
-async function startScan(mode){let r;try{r=await api('/api/scan',{mode})}catch(e){if(!e.lost)notify(e.message,'error');return}
+// On battery a full scan reads every folder; offer the quick one, and let the person choose.
+const QUICK_OF=m=>m==='full'?'quick':m==='dups-full'?'dups-quick':/^ws:\w+:full$/.test(m)?m.replace(/:full$/,':quick'):null;
+async function startScan(mode){const q=QUICK_OF(mode);
+ if(q&&S&&S.on_battery&&await ask('Your Mac is on battery. A full scan reads every folder in your home folder and can take a while; a quick scan uses much less power. Which one?','Quick scan',false,'Full scan'))mode=q;
+ let r;try{r=await api('/api/scan',{mode})}catch(e){if(!e.lost)notify(e.message,'error');return}
  selected.clear();controlsDirty=false;F.types.clear();clearFilters(true);lastScanId=r.scan_id;wasScanning=true;clearTimeout(pollT);poll()}
 let firstPoll=true;
 async function poll(){try{S=await api('/api/state')}catch(e){if(!e.lost)notify(e.message,'error');return}
  if(S.scan_id!==lastScanId){selected.clear();lastScanId=S.scan_id} // selections never carry over to another scan
- if(S.scanning){wasScanning=true;items=[];showPage();renderScanning();updateFooter();clearTimeout(pollT);pollT=setTimeout(poll,700);return}
+ if(S.scanning){wasScanning=true;items=[];showPage();renderScanning();updateFooter();clearTimeout(pollT);pollT=setTimeout(poll,1000);return}
  if(wasScanning||(firstPoll&&S.scan_mode&&!S.restored)){page='results';setControls(S.scan_mode);view='overview';
   for(const[id,k]of[['tabOverview','overview'],['tabItems','items'],['tabInsights','insights']]){$(id).className=k==='overview'?'on':'';$(id).setAttribute('aria-selected',k==='overview')}}
  else if(!S.scan_mode)page='home';
@@ -5171,6 +5375,8 @@ $('clearBtn').onclick=()=>{selected.clear();render()};
 $('shareBtn').onclick=()=>{$('moreMenu').open=false;shareSummary()};
 $('shareClose').onclick=()=>{$('shareModal').style.display='none'};
 $('histClearBtn').onclick=async()=>{$('moreMenu').open=false;if(!await ask('Clear the scan history? The growth and space-freed figures start again from the next scan.'))return;await api('/api/history/clear',{});S.history=[];render()};
+$('checksBtn').onclick=async()=>{$('moreMenu').open=false;if(!await ask('Forget the saved file checks? They let a scan skip files that haven\'t changed since an earlier scan. The next scan reads those files again.','Forget'))return;
+ try{await api('/api/checks/forget',{});notify('Forgot the saved file checks. The next scan reads files again.','good')}catch(e){if(!e.lost)notify(e.message,'error')}};
 $('csvBtn').onclick=()=>{$('moreMenu').open=false;location.href='/api/inventory.csv?t='+encodeURIComponent(T)};
 $('homeBtn').onclick=()=>{if(S&&S.scanning)return;page='home';$('filters').hidden=true;render();scrollTo(0,0)};
 $('newScanBtn').onclick=()=>{page='home';$('filters').hidden=true;render();scrollTo(0,0)};
@@ -5275,6 +5481,8 @@ EXAMPLE_CONFIG = {
     ],
     "min_size_mb": DEFAULT_MIN_MB,
     "keep_history": True,
+    "keep_file_checks": True,
+    "low_priority": True,
     "archive_folder": "/Volumes/MyExternalDrive/Archive",
     "scanners": ["~/.config/unstuffy/scanners"],
 }
@@ -5323,7 +5531,7 @@ def load_config(path, home):
 # Command line: the same five steps as the page
 # ---------------------------------------------------------------------------
 CLI_COMMANDS = ("open", "scan", "analyse", "analyze", "protect", "unprotect", "remove", "archive",
-                "merge", "apply", "history", "undo", "merge-check")
+                "merge", "apply", "history", "undo", "merge-check", "forget-checks")
 
 
 def common_args(ap):
@@ -5331,6 +5539,8 @@ def common_args(ap):
                     help="extra folder to scan, e.g. an external drive (repeatable)")
     ap.add_argument("--config", metavar="FILE",
                     help=f"settings file (default: ~/.config/{APP_SLUG}/config.json if it exists)")
+    ap.add_argument("--no-file-checks", action="store_true",
+                    help="don't remember file checks between launches (every scan reads files again)")
     ap.add_argument("--no-history", action="store_true",
                     help=f"don't keep a scan history (normally in ~/.config/{APP_SLUG}/history.json)")
     for key, label in (("video", "video file"), ("audio", "audio file"), ("image", "single image"),
@@ -5363,6 +5573,8 @@ def config_from_args(a):
                  exclude=conf.get("exclude") or [], extra_caches=conf.get("extra_caches") or [],
                  sysroot=a.sysroot,
                  history=not a.no_history and conf.get("keep_history", True),
+                 keep_checks=not a.no_file_checks and conf.get("keep_file_checks", True),
+                 low_priority=conf.get("low_priority", True),
                  archive_folder=conf.get("archive_folder"),
                  scanner_folders=conf.get("scanners") or [])
     if cfg.archive_folder:
@@ -5417,7 +5629,9 @@ def print_scan(sc, out=print):
     label = (f"{WS_NAME[sc.ws]} workspace" if sc.ws else
              "all four workspaces" if sc.mode in ("quick", "full") else scan_label(sc.mode))
     depth = sc.ws_depth or ("full" if sc.mode == "full" else "quick" if sc.mode == "quick" else "")
-    out(f"{APP_NAME} {VERSION} · {label}{' · ' + depth if depth else ''} · read-only scan · nothing changed\n")
+    out(f"{APP_NAME} {VERSION} · {label}{' · ' + depth if depth else ''} · read-only scan · nothing changed")
+    st = sc.stats
+    out(f"  Took {st.get('took_s', 0):.1f} s, {st.get('cpu_s', 0):.1f} s of CPU{work_note(st)}.\n")
     if pr.get("total"):
         out(f"  Found {human(pr['total'])}, each file counted once. Not changed in 6+ months: {human(pr['untouched'])}.")
         sm = pr.get("same") or {}
@@ -5592,7 +5806,11 @@ def run_cli(cmd, a, cfg):
     if cmd == "open":
         return serve(cfg, open_mode(a), a.port, a.no_browser, a.read_only, a.trash_method)
     if cmd == "scan":
-        sc = Scanner(cfg, progress=lambda m: print(m, file=sys.stderr), mode=cli_mode(a))
+        mode = cli_mode(a)
+        if (mode in ("full", "dups-full") or mode.endswith(":full")) and on_battery():
+            print("Your Mac is on battery. A quick scan (without --full) uses much less power; "
+                  "this full scan carries on.", file=sys.stderr)
+        sc = Scanner(cfg, progress=lambda m: print(m, file=sys.stderr), mode=mode)
         sc.scan()
         save_last_scan(cfg, sc)
         if a.csv:
@@ -5708,6 +5926,10 @@ def run_cli(cmd, a, cfg):
         for p in r["problems"]:
             print(f"  Not   {p}")
         return 0 if r["ok"] else 1
+    if cmd == "forget-checks":
+        forget_checks(cfg)
+        print("Forgot the saved file checks. The next scan reads files again.")
+        return 0
     if cmd == "merge-check":
         print("Checking Merge on this Mac with two test files in a temporary folder…")
         r = merge_check(cfg)
@@ -5760,7 +5982,7 @@ def serve(cfg, mode=None, port=0, no_browser=False, read_only=False, trash_metho
     if not no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
-        server.serve_forever()
+        server.serve_forever(poll_interval=2)   # wakes less often while idle
     except KeyboardInterrupt:
         pass
     finally:

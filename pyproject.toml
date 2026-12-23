@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "unstuffy"
-version = "1.7.1"
+version = "1.8.0"
 description = "Unstuffy: let your Mac breathe. See and safely clean up what piles up from development, creative work and AI tools: environments, caches, videos and their copies, models and downloads"
 readme = "README.md"
 license = { text = "MIT" }

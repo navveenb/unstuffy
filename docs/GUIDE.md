@@ -11,6 +11,7 @@ Merge work, every command, where Unstuffy keeps its files, and how to extend it.
 - [Command line](#command-line)
 - [Insights](#insights)
 - [Scan history](#scan-history)
+- [Light on your Mac](#light-on-your-mac)
 - [Settings file](#settings-file)
 - [Community scanners](#community-scanners)
 - [If the page stops working](#if-the-page-stops-working)
@@ -105,12 +106,14 @@ How contents are compared, so most files are read only a little:
 3. Only files whose samples match are read in full. Files are never called identical from
    samples alone, however large they are.
 
-Hard links (two names for one file) are counted once. Results are kept while the tool runs, so
-scanning again reads only files that changed. Folders over 1 GB that match on every file name,
-size and sample are marked **same file names and sizes, too big to compare every byte**.
+Hard links (two names for one file) are counted once. File checks are saved between launches,
+so scanning again reads only files that changed (see [Light on your Mac](#light-on-your-mac)). Folders over 1 GB
+that match on every file name, size and sample are marked **same file names and sizes, too big
+to compare every byte**.
 
 On a 9 GB sample folder (2,063 files of 1 MB or more), comparing the same files took 8.7 s and
-read 5.5 GB with the 1.2.0 method, and 4.5 s and 3.0 GB now; a second scan read nothing.
+read 5.5 GB with the 1.2.0 method, and 4.5 s and 3.0 GB with the method used since 1.3.0; a
+second scan read nothing.
 Those figures come from sample data on a Linux test machine with the files already cached,
 not from a Mac, so your times will differ.
 
@@ -202,6 +205,7 @@ after you type `yes`.
 | Confirm | `unstuffy apply p4` (add `--i-know-these` for unknown-use items) |
 | History and undo | `unstuffy history` · `unstuffy undo a7` |
 | Merge check | `unstuffy merge-check` |
+| Saved file checks | `unstuffy forget-checks` · add `--no-file-checks` to any command to not use or keep them |
 
 Numbers come from the last `unstuffy scan` (kept in `~/.config/unstuffy/last-scan.json`).
 `d3` is duplicate set 3 and `m1` is identical model files set 1. A plan runs once and
@@ -264,6 +268,71 @@ folders or model names are kept, and the file stays on your Mac. It keeps the la
 - **More → Clear scan history** deletes the file.
 - `--no-history`, or `"keep_history": false` in the settings file, switches it off.
 
+## Light on your Mac
+
+Unstuffy does work only when you start a scan or an action. While it waits, the page checks that
+the tool is still running every 30 seconds, and only while the page is in view.
+
+**Low priority.** Scans run in macOS's background mode, the one Time Machine and Spotlight use:
+lower CPU priority and throttled disk reads while you're using the Mac. A scan can take a little
+longer while you're busy with other things. `"low_priority": false` in the settings file turns
+this off.
+
+**Saved file checks.** To find duplicates, Unstuffy compares sizes first, then three small
+samples of each file, and reads a whole file only when those match. Those checks are now saved in
+`~/.config/unstuffy/file-checks.json` (readable only by you: paths, sizes, dates and a
+fingerprint of the contents, never the contents). The next scan reuses a check only while the
+file's path, size, modification time, change time and inode all match. macOS updates the change
+time whenever a file's contents change, and no app can set it back, so an edited file is always
+read again. A copy found through a saved check is read again, with another copy from its set,
+before it goes into a preview. At most 50,000 checks are kept, the most recently used first.
+**More → Forget file checks**, `unstuffy forget-checks`, `--no-file-checks` or
+`"keep_file_checks": false` turn this off or clear it.
+
+**On battery.** When the Mac runs on battery, pressing **Full** asks whether a quick scan would
+do. The command line prints a note and carries on. Unstuffy asks macOS (`pmset -g batt`) at most
+once a minute.
+
+### What was measured
+
+A full scan of all four workspaces, on a sample home folder of 2.9 GB with invented files
+(footage, exports, three copies of one video, a model kept twice, `node_modules`, caches and
+repeated downloads), on a Linux test machine. The file cache was emptied before each run, so each
+run read from the disk. Each run is a new launch.
+
+| | 1.7.1, first launch | 1.7.1, second launch | 1.8.0, first launch | 1.8.0, second launch |
+|---|---|---|---|---|
+| Time | 1.08 s | 1.06 s | 1.04 s | 0.02 s |
+| CPU time | 1.01 s | 1.00 s | 0.98 s | 0.02 s |
+| File contents read | 690 MB | 690 MB | 690 MB | 0 MB |
+| Read from disk | 694 MB | 694 MB | 694 MB | 2 MB |
+
+A duplicates-only scan of the same folder gave the same pattern: 690 MB read on every 1.7.1
+launch, 690 MB on the first 1.8.0 launch and 0 MB on the second. Both versions found the same
+duplicate sets. Times on a Mac with real folders will differ, and a large media library will
+take far longer than this sample.
+
+Not measured: energy use, any Mac, Apple's background mode (Linux used its own low priority
+instead), and the battery question on a real battery.
+
+### Measuring it on your Mac
+
+Each scan in Terminal prints how long it took, its CPU time and how much it read:
+
+```bash
+python3 unstuffy.py scan -w creator --full     # run it twice and compare the "Took" lines
+```
+
+For energy, open **Activity Monitor → Energy** while a scan runs and watch **Energy Impact**
+for `python3`, or for a figure in milliwatts:
+
+```bash
+sudo powermetrics --samplers tasks --show-process-energy -i 2000 -n 30 | grep -i python
+```
+
+Run the same scan once with `--no-file-checks` and once without, after a first scan has saved its
+checks, to see the difference the saved checks make on your own folders.
+
 ## Settings file
 
 Optional. Put it at `~/.config/unstuffy/config.json` or pass `--config FILE`.
@@ -282,6 +351,8 @@ Optional. Put it at `~/.config/unstuffy/config.json` or pass `--config FILE`.
                   "model": 20, "leftover": 5, "render": 100, "big_folder": 500,
                   "app_cache": 100, "dup": 1},
   "keep_history": true,
+  "keep_file_checks": true,
+  "low_priority": true,
   "archive_folder": "/Volumes/MyExternalDrive/Archive",
   "scanners": ["~/.config/unstuffy/scanners"]
 }
@@ -291,6 +362,10 @@ Optional. Put it at `~/.config/unstuffy/config.json` or pass `--config FILE`.
   Repeated downloads are found at any size.
 
 - `keep_history: false` stops the scan history (see [Scan history](#scan-history)).
+- `keep_file_checks: false` stops saving file checks between launches (see
+  [Light on your Mac](#light-on-your-mac)).
+- `low_priority: false` runs scans at normal priority: faster while you use the Mac, but the
+  Mac may feel slower during a big scan.
 - `default_folders: false` makes a full scan walk only the folders you list.
 - `exclude` folders are never listed and never removed.
 - `extra_caches` adds your own folders as rows.

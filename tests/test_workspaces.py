@@ -151,6 +151,95 @@ class WorkspaceTests(FakeHomeCase):
         showed on Home and after a one-workspace scan)."""
         self.assertIn("[hidden]{display:none!important}", mc.PAGE)
 
+    def test_file_checks_are_kept_between_launches_only_for_unchanged_files(self):
+        """A second launch skips reading unchanged files, reads a changed one again, and a
+        saved check alone never puts a copy in a preview."""
+        data = os.urandom(2 * 1000 * 1000)
+        for p in (self.H("Downloads", "clip.mov"), self.H("Desktop", "clip.mov")):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(data)
+        cfg, first = self.scan("dups-full")
+        self.assertGreater(first.stats["bytes_read"], 2 * 1000 * 1000)
+        self.assertEqual(first.stats["bytes_reused"], 0)
+        path = mc.checks_path(cfg)
+        self.assertTrue(os.path.isfile(path))
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        cfg, second = self.scan("dups-full")       # a new Scanner: like a new launch
+        self.assertGreater(second.stats["bytes_reused"], 2 * 1000 * 1000)
+        self.assertLess(second.stats["bytes_read"], first.stats["bytes_read"])
+        clips = [i for i in second.items if i.dup_group and i.name == "clip.mov"]
+        self.assertEqual(len(clips), 2)
+        self.assertTrue(all(i.extra.get("checked_earlier") for i in clips))
+        # the files are read again before a preview: still identical, so the copy goes in
+        plan = mc.make_plan(cfg, "remove", [clips[1]], second.items)
+        self.assertEqual(len(plan["entries"]), 1)
+        # one copy changes behind the scan's back but keeps its size and date: the preview
+        # reads it again and leaves it out
+        other = clips[0].main
+        st = os.stat(other)
+        with open(other, "r+b") as f:
+            f.write(b"x")
+        os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns))
+        plan = mc.make_plan(cfg, "remove", [clips[1]], second.items)
+        self.assertEqual(plan["entries"], [])
+        self.assertIn("no longer identical", plan["blocked"][0]["why"])
+        # a changed file is read again on the next scan, even with its old date back
+        cfg, third = self.scan("dups-full")
+        self.assertFalse([i for i in third.items if i.dup_group and i.name == "clip.mov"])
+        # forget: the next scan reads everything again
+        mc.forget_checks(cfg)
+        self.assertFalse(os.path.exists(path))
+        cfg, fourth = self.scan("dups-full")
+        self.assertEqual(fourth.stats["bytes_reused"], 0)
+        # switched off: nothing is kept
+        os.unlink(path)
+        cfg = small_config(self.home, sysroot=self.sys, keep_checks=False)
+        mc.Scanner(cfg, mode="dups-full").scan()
+        self.assertFalse(os.path.exists(path))
+
+    def test_scans_run_at_low_priority_and_report_their_work(self):
+        _, sc = self.scan("ws:creator:quick")
+        self.assertIn(sc.stats["priority"], ("background", "low"))
+        self.assertGreaterEqual(sc.stats["took_s"], 0)
+        out = []
+        mc.print_scan(sc, out.append)
+        self.assertTrue(out[1].startswith("  Took "), out[:2])
+        cfg = small_config(self.home, sysroot=self.sys, low_priority=False)
+        sc = mc.Scanner(cfg, mode="ws:creator:quick")
+        sc.scan()
+        self.assertEqual(sc.stats["priority"], "normal")
+
+    def test_battery_is_asked_at_most_once_a_minute(self):
+        mc._battery.update(t=0.0, v=None)
+        calls = []
+        real = mc.subprocess.run
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            return unittest.mock.Mock(stdout="Now drawing from 'Battery Power'\n")
+        with unittest.mock.patch.object(mc.sys, "platform", "darwin"), \
+                unittest.mock.patch.object(mc.shutil, "which", return_value="/usr/bin/pmset"), \
+                unittest.mock.patch.object(mc.subprocess, "run", fake):
+            self.assertTrue(mc.on_battery())
+            self.assertTrue(mc.on_battery())
+        self.assertEqual(len(calls), 1)
+        self.assertIs(mc.subprocess.run, real)
+        mc._battery.update(t=0.0, v=None)
+
+    def test_the_page_stays_light_while_a_scan_runs(self):
+        cfg = small_config(self.home, sysroot=self.sys)
+        app = mc.App(cfg, mc.Deleter(cfg, "manual", True))
+        app.scanning = True
+        st = app.state()
+        self.assertEqual(st["items"], [])
+        self.assertNotIn("history", st)       # files aren't read again on every progress poll
+        self.assertIn("progress", st)
+        app.scanning = False
+        self.assertIn("on_battery", app.state())
+        self.assertIn("Forget file checks", mc.PAGE)
+        self.assertIn("visibilitychange", mc.PAGE)
+
     def test_versions_are_grouped_for_review_not_as_duplicates(self):
         d = self.H("Movies", "launch")
         os.makedirs(d)

@@ -43,6 +43,9 @@ see a preview and confirm.
 - **Insights from your own scan:** duplicate tools, projects that went quiet but still hold their
   packages, caches with each tool's own clean command, and a folder layout that keeps this from
   piling up again.
+- **Light on your Mac:** scans run in the background at low priority, a second scan skips
+  reading files that haven't changed since an earlier one, and on battery a full scan offers the
+  quick one first. See [how light it is](docs/GUIDE.md#light-on-your-mac) for what was measured.
 - **A local dashboard and a command line** that share one scan engine and show the same numbers.
 - **One Python file, standard library only.** It runs only on your Mac: no account, no cloud, no
   background changes, nothing sent anywhere.
@@ -62,7 +65,7 @@ Tools are installed; the first time you type `python3`, macOS offers to install 
    Releases page) and unzip it, or clone it:
 
    ```bash
-   git clone https://github.com/navveenb/unstuffy.git   
+   git clone https://github.com/YOUR-ACCOUNT/unstuffy.git   # replace YOUR-ACCOUNT
    cd unstuffy
    ```
 
@@ -106,6 +109,10 @@ If you'd like an `unstuffy` command, install it from the folder with `pip instal
 
 Home also has **All four workspaces in one scan**, **Duplicates only** (Quick or Full), and
 **Scan one area…** for twelve single areas such as Docker, Python versions, Videos or Audio.
+
+Scans run in the background at low priority, so the Mac stays usable while one runs; they can
+take a little longer while you're busy with other things. When your Mac is on battery, pressing
+**Full** asks whether a quick scan would do; you can still pick the full one.
 
 ### 2. See what's there
 
@@ -169,6 +176,7 @@ python3 unstuffy.py remove 12 15               # a plan: nothing changes yet
 python3 unstuffy.py apply p4                   # confirm the plan
 python3 unstuffy.py history                    # what was done
 python3 unstuffy.py undo a7                    # undo it, where possible
+python3 unstuffy.py forget-checks              # the next scan reads every file again
 ```
 
 [docs/cli-example.txt](docs/cli-example.txt) shows a whole session on sample data, and the
@@ -183,7 +191,8 @@ python3 unstuffy.py undo a7                    # undo it, where possible
 - **Similar is not the same.** Versions of a video and model variants are never treated as
   duplicates. Only byte-for-byte identical files are.
 - **Each file is checked again** just before a change, and skipped if it changed since the
-  preview.
+  preview. A copy found through a file check saved by an earlier launch is read again before it
+  goes into a preview, so a saved check alone never decides a removal or a merge.
 - **The Trash is the default.** Unstuffy uses macOS's own Trash so **Put Back** works. If it
   can't move something to the Trash, it leaves it where it is; it never falls back to deleting.
 - **It refuses** to touch your home folder itself, top-level folders such as Documents or
@@ -199,9 +208,14 @@ python3 unstuffy.py undo a7                    # undo it, where possible
 - The page answers only on `127.0.0.1`, needs the private link printed in Terminal, and turns
   away requests from other websites.
 - What it keeps, all in your home folder: settings, the last scan, your protect list, action
-  history and a log in `~/.config/unstuffy/`, and a removal log in `~/unstuffy-log.csv`. Scan
-  history keeps only totals, never file names. **More → Clear scan history** deletes it, and
-  `--no-history` turns it off.
+  history, saved file checks and a log in `~/.config/unstuffy/`, and a removal log in
+  `~/unstuffy-log.csv`. Scan history keeps only totals, never file names. **More → Clear scan
+  history** deletes it, and `--no-history` turns it off.
+- **Saved file checks** (`~/.config/unstuffy/file-checks.json`, readable only by you) hold the
+  paths of files compared for duplicates, with their size, dates and a fingerprint of their
+  contents, never the contents themselves. They let the next scan skip files that haven't
+  changed. **More → Forget file checks** (or `unstuffy forget-checks`) deletes them, and
+  `--no-file-checks` or `"keep_file_checks": false` in the settings file turns them off.
 - The log (`~/.config/unstuffy/unstuffy.log`) can contain file paths. Look through it before
   you share it with anyone, for example in an issue.
 
@@ -220,6 +234,10 @@ python3 unstuffy.py undo a7                    # undo it, where possible
   shown for information; free it with Docker's own commands.
 - **Partial model downloads** are recognised by a Hugging Face snapshot that holds only settings
   files. Other apps' partial downloads may show as normal models.
+- **Energy use hasn't been measured.** Time, file reads and CPU time were measured on sample
+  data on Linux; the [guide](docs/GUIDE.md#light-on-your-mac) shows the figures and how to
+  measure energy on your own Mac. Background priority and the battery question use macOS
+  features that the Linux tests can't run.
 - Folders macOS refuses without Full Disk Access are left out; the results say which.
 
 The [guide](docs/GUIDE.md) has the details: everything each scan looks at, how duplicates and

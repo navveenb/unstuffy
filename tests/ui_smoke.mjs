@@ -358,6 +358,15 @@ try {
   assert.ok(/Audio/.test(aheads[0]), aheads.join(" | "));
   assert.deepEqual(pageErrors, []);
 
+  // on battery, a full scan offers the quick one first
+  $("newScanBtn").click();
+  w.eval("S.on_battery=true");
+  d.querySelector('#homeView [data-scan="ws:general:full"]').click();
+  await until(() => $("askModal").style.display === "flex", "battery question");
+  assert.match($("askText").textContent, /on battery/);
+  assert.equal($("askNo").textContent, "Full scan");
+  $("askYes").click();
+  await until(() => { const S = w.eval("S"); return S && !S.scanning && S.scan_mode === "ws:general:quick" && idle(); }, "quick scan instead on battery");
   // the tool stops while the page is open: one clear screen, no browser alerts, and it reconnects
   $("newScanBtn").click();
   proc.kill(); await new Promise((r) => proc.on("exit", r));

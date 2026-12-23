@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.8.0
+
+- File checks are kept between launches in `~/.config/unstuffy/file-checks.json` (readable
+  only by you). A scan reuses one only while the file's path, size, change times and inode all
+  match, so unchanged files aren't read again. On the sample data used for testing, a second
+  full scan read 0 MB instead of 690 MB and used 0.02 s of CPU instead of 1.0 s.
+- A copy found through a saved check is read again before it goes into a preview.
+- **More → Forget file checks**, `unstuffy forget-checks`, `--no-file-checks` and
+  `"keep_file_checks": false`.
+- Scans run at low priority (macOS background mode), so the Mac stays usable.
+  `"low_priority": false` in the settings file turns this off.
+- On battery, pressing Full asks whether a quick scan would do. The command line prints a note.
+- Each scan says how much file content it read and how much it skipped, and the command line
+  shows the time and CPU time it took.
+- Less work while idle: the page checks the tool is running every 30 seconds instead of 10, and
+  only while it's in view; progress checks during a scan are lighter and less frequent; the
+  local server wakes less often.
+
 ## 1.7.1
 
 - Sample names in the tests, docs and pictures replaced with invented ones.
